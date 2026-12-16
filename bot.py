@@ -108,12 +108,15 @@ class VotingDatabase:
                     details TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
-
+                """
+            )
+            conn.execute(
+                """
                 INSERT OR IGNORE INTO voting_state (
                     id, is_open, voting_title, channel_username, channel_message_id, updated_at
                 ) VALUES (
                     1, 1, ?, ?, NULL, ?
-                );
+                )
                 """,
                 (DEFAULT_TITLE, CHANNEL_USERNAME, now_iso()),
             )
