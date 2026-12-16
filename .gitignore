@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.sqlite
+*.sqlite3
+voting_bot.db
+voting_bot.db-wal
+voting_bot.db-shm
+.env
+*.log
