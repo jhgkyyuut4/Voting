@@ -375,41 +375,51 @@ def poll_keyboard(candidates, poll_id, is_open=True):
 
 
 async def sync_poll(bot, poll_id):
-    """Edit the saved post. Never create a replacement if an old post is recorded."""
+    """Only edit the existing channel post. This function NEVER sends a new post."""
     poll = db.get_poll(poll_id)
     if not poll:
         return False, "Voting Post ডেটাবেজে পাওয়া যায়নি।"
+    if not poll["message_id"]:
+        return False, "আগের পোস্টের Message ID পাওয়া যায়নি; নিরাপত্তার জন্য নতুন পোস্ট পাঠানো হয়নি।"
     candidates = db.candidate_rows(poll_id, active_only=True)
     text = post_text(poll, candidates)
     markup = poll_keyboard(candidates, poll_id, bool(poll["is_open"]))
+    try:
+        await bot.edit_message_text(
+            chat_id=poll["channel_id"] or CHANNEL,
+            message_id=poll["message_id"],
+            text=text,
+            reply_markup=markup,
+        )
+        return True, "আগের Channel পোস্টে ভোটের সংখ্যা আপডেট হয়েছে; নতুন পোস্ট করা হয়নি।"
+    except BadRequest as exc:
+        if "message is not modified" in str(exc).lower():
+            return True, "পোস্টে কোনো পরিবর্তন দরকার হয়নি।"
+        log.error("Could not edit saved post: %s", exc)
+        return False, "পুরোনো পোস্ট এডিট হয়নি। নতুন পোস্ট তৈরি করা হয়নি।"
+    except TelegramError:
+        log.exception("Telegram edit failed")
+        return False, "Telegram-এ পুরোনো পোস্ট আপডেট করা যায়নি। নতুন পোস্ট তৈরি করা হয়নি."
 
+
+async def publish_new_poll(bot, poll_id):
+    """Publish one initial channel post only when an admin creates a new poll."""
+    poll = db.get_poll(poll_id)
+    if not poll:
+        return False, "Voting Post ডেটাবেজে পাওয়া যায়নি।"
     if poll["message_id"]:
-        try:
-            await bot.edit_message_text(
-                chat_id=poll["channel_id"] or CHANNEL,
-                message_id=poll["message_id"],
-                text=text,
-                reply_markup=markup,
-            )
-            return True, "আগের Channel পোস্ট আপডেট হয়েছে।"
-        except BadRequest as exc:
-            if "message is not modified" in str(exc).lower():
-                return True, "পোস্টে কোনো পরিবর্তন দরকার হয়নি।"
-            log.error("Could not edit saved post: %s", exc)
-            return False, "পুরোনো পোস্ট এডিট হয়নি। Duplicate পোস্ট তৈরি করা হয়নি।"
-        except TelegramError:
-            log.exception("Telegram edit failed")
-            return False, "Telegram-এ পোস্ট আপডেট করা যায়নি। Duplicate পোস্ট তৈরি করা হয়নি।"
-
-    # A first post is sent only when this poll has no saved message_id.
+        return await sync_poll(bot, poll_id)
+    candidates = db.candidate_rows(poll_id, active_only=True)
     try:
         sent = await bot.send_message(
-            chat_id=CHANNEL, text=text, reply_markup=markup
+            chat_id=CHANNEL,
+            text=post_text(poll, candidates),
+            reply_markup=poll_keyboard(candidates, poll_id, bool(poll["is_open"])),
         )
         db.set_message(poll_id, sent.message_id)
-        return True, f"নতুন পোস্ট প্রকাশ হয়েছে। Message ID: {sent.message_id}"
+        return True, "নতুন Voting Post একবার প্রকাশ হয়েছে।"
     except TelegramError:
-        log.exception("Could not publish post")
+        log.exception("Could not publish new poll")
         return False, "পোস্ট প্রকাশ হয়নি। Bot-কে Channel Admin করে Post Messages permission দিন।"
 
 
@@ -643,7 +653,7 @@ async def private_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"Voting Post তৈরি হয়নি: {exc}")
             return
         context.user_data.pop("await", None)
-        _, msg = await sync_poll(context.bot, pid)
+        _, msg = await publish_new_poll(context.bot, pid)
         await update.message.reply_text(
             f"Poll ID: {pid}\nপ্রার্থী: {count} জন\n{msg}",
             reply_markup=admin_keyboard(),
